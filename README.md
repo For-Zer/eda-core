@@ -10,7 +10,10 @@
 | **网表规范化** | `src/eda_core/netlist/models.py` | `PinRef` / `ComponentInfo` / `NetlistGraph` 标准化内表示与网络名规范化 | ✅ 已完成 |
 | **网表解析** | `src/eda_core/netlist/parser.py` | `SCH_Netlist.getNetlist('JLCEDA')` JSON 解析 + `.eprj3` 无头导出 | ✅ 已完成（555 工程实测） |
 | **网表比对引擎** | `src/eda_core/netlist/comparator.py` | 引脚–网络对连通性 Precision / Recall / F1、网络重命名无关等价、器件值与属性差异 | ✅ 已完成 |
-| **几何引擎** | `src/eda_core/geometry/` | Gerber / 钻孔解析、`shapely` 几何与连通性运算、叠图核验渲染 | 🚧 规划中 |
+| **几何引擎 — 解析** | `src/eda_core/geometry/gerber_parser.py` | RS-274X Gerber（`FS`/`MO`/`AD`/`AM` 宏、`D01-D03`、`G01-G03` 圆弧、`G36/G37` 填充区）与 Excellon 钻孔（`G85` 槽）解析为 mm 制 `shapely` 几何 | ✅ 已完成（555 全 12 文件实测） |
+| **几何引擎 — 连通** | `src/eda_core/geometry/connectivity.py` | `STRtree` 空间索引 + 并查集，同层铜皮相交合并，电镀孔打通顶底层，输出物理铜皮网络 | ✅ 已完成（555 实测 77 网络） |
+| **几何引擎 — 叠图** | `src/eda_core/geometry/overlay.py` | 主板 + 面板叠图 PNG 渲染、孔心最大偏差测量、配对/漏配开孔报告 | ✅ 已完成（孔心误差 0.000000 mm） |
+| **几何引擎 — DFM** | `src/eda_core/geometry/dfm.py` | 铣刀最小槽宽（法向射线实测）与内角圆角半径（圆弧拟合）校验 | ✅ 已完成 |
 | **多模型适配与评测** | `src/eda_core/eval/` | 统一多厂商大模型调用接口与可复现基准评测器 | 🚧 规划中 |
 
 ## 网表比对的关键语义
@@ -24,14 +27,33 @@
 `component_diffs`（器件增删、阻容值、封装、LCSC 料号、引脚集、属性变化）。
 `is_topologically_equivalent()` 只判断拓扑等价，忽略网络名与元件参数。
 
+## 几何引擎的关键语义
+
+Gerber 一律换算为 **mm 制 `shapely` 几何**，下游无需了解 Gerber 约定：
+
+* **外框取中心线**：板框是以描边画出的闭合路径，取描边并集会让每边外扩半个线宽
+  （JLCEDA 0.2 mm 外框就是 ±0.1 mm 误差）。`centerline_outline()` 追踪中心线，
+  555 板实测外框 `(0, 0) - (100, 64)` mm，精度优于 0.02 mm。
+* **跨层只认电镀孔**：顶层与底层铜在同一 XY 投影上重叠并不导电，中间隔着基材。
+  只有**电镀孔**（通孔/过孔）能打通顶底层；非电镀孔（安装孔）绝不连通任何铜皮。
+* **槽宽用边界法向射线实测**：沿开孔边界逐点向内侧投射法线，取最短穿出弦长 ——
+  这正是铣刀需要穿过的壁到壁距离，对圆孔得直径、对槽得槽宽、对 L 形得最窄腿。
+* **内角圆角用圆弧游程拟合**：端点为短弦（离散弧）的凸角通过三点外接圆还原半径；
+  两条真实长边直接相交则是尖角，半径记 0 —— 圆铣刀无法加工。
+* **测量公差 0.005 mm**：曲线边界以多边形离散到达，实测宽度总是略小于真实尺寸，
+  判据不能因此误杀恰好达标的特征。
+
 ## 快速验证
 
 ```bash
-# 单元测试（含真实 4.1.126 网表夹具）
+# 单元测试（含真实 4.1.126 网表与 Gerber 夹具）
 python -m pytest -q
 
 # 真实工程实测：无头打开 呼吸灯板-555.eprj3，导出网表并做自比对
 python scripts/verify_netlist_555.py
+
+# 真实生产包实测：解析 12 个 Gerber/钻孔文件、铜皮连通、叠图与面板 DFM
+python scripts/verify_geometry_555.py
 
 # 重新采集真实网表夹具（只读打开，不改动用户工程）
 python scripts/capture_netlist_555.py
