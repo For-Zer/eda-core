@@ -16,3 +16,5 @@ build/
 Thumbs.db
 tmp/
 output/
+# Generated verification reports (regenerate with scripts/verify_*.py)
+tests/data/verify_*.json

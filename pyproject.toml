@@ -9,10 +9,25 @@ description = "Shared foundation for JLCEDA Pro CLI, .eprj3 netlist/geometry pro
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
-dependencies = []
+dependencies = [
+    "shapely>=2.0",
+    "pillow>=10.0",
+    "matplotlib>=3.7",
+    "networkx>=3.1",
+    "httpx>=0.27",
+    "pydantic>=2.5",
+    "pyyaml>=6.0",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "integration: end-to-end tests that drive the real JLCEDA Pro CLI or real project files",
+]
