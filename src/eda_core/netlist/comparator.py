@@ -15,9 +15,9 @@ deltas — so a downstream grader can explain *why* a score was lost.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any
 
-from .models import ComponentInfo, NetlistGraph, PinRef, normalize_designator
+from .models import ComponentInfo, NetlistGraph, PinRef
 
 __all__ = [
     "NetlistDiffReport",

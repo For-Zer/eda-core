@@ -38,7 +38,6 @@ from eda_core.geometry import (  # noqa: E402
     load_layer,
     minimum_slot_width,
     parse_excellon_file,
-    parse_gerber_file,
     render_overlay_png,
     sharp_corners,
 )
@@ -166,7 +165,7 @@ def main() -> int:
             "outline is 100.00 x 64.00 mm",
             all(
                 abs(actual - expected) <= 0.02
-                for actual, expected in zip(bounds, (0.0, 0.0, 100.0, 64.0))
+                for actual, expected in zip(bounds, (0.0, 0.0, 100.0, 64.0), strict=True)
             ),
             f"bounds={tuple(round(v, 3) for v in bounds)}",
         )

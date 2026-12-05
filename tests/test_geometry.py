@@ -23,12 +23,10 @@ from eda_core.geometry import (
     cluster_features_by_intersection,
     corner_fillets,
     extract_copper_nets,
-    features_from_layer,
     holes_from_drills,
     load_layer,
     match_hole_centers,
     minimum_slot_width,
-    panel_geometry_from_layers,
     parse_excellon,
     parse_excellon_file,
     parse_gerber,
@@ -88,7 +86,9 @@ class TestGerberHeader:
         assert maxx - minx == pytest.approx(0.254, abs=1e-6)
 
     def test_invalid_format_raises(self) -> None:
-        with pytest.raises(Exception):
+        from eda_core.geometry import GerberParseError
+
+        with pytest.raises(GerberParseError):
             parse_gerber("%FSBOGUS*%\nM02*\n")
 
 
@@ -545,7 +545,6 @@ class TestCopperConnectivity:
 
 class TestHoleMatching:
     def test_identical_holes_match_with_zero_error(self) -> None:
-        board = [Point(1, 2).buffer(0.5)]
         from eda_core.geometry import HoleFeature
 
         holes_a = [HoleFeature(1.0, 2.0, 1.0)]
@@ -597,7 +596,7 @@ class TestHoleMatching:
 
 class TestOverlayRendering:
     def test_renders_non_empty_png_and_measures_error(self, tmp_path: Path) -> None:
-        from eda_core.geometry import HoleFeature, PanelGeometry
+        from eda_core.geometry import HoleFeature
 
         board = BoardGeometry(
             name="board",
@@ -631,7 +630,7 @@ class TestOverlayRendering:
     def test_result_serializes_to_json(self, tmp_path: Path) -> None:
         import json as jsonlib
 
-        from eda_core.geometry import HoleFeature, PanelGeometry
+        from eda_core.geometry import HoleFeature
 
         board = BoardGeometry(outline=box(0, 0, 10, 10), holes=[HoleFeature(5, 5, 2)])
         panel = PanelGeometry(outline=box(0, 0, 10, 10), holes=[HoleFeature(5, 5, 2)])
@@ -780,7 +779,7 @@ class TestRealBoardEndToEnd:
         panel_outline = box(0, 0, 100, 64)
         panel_cutouts = [Point(hole.x, hole.y).buffer(hole.diameter_mm / 2 + 0.1) for hole in board.holes]
         panel_cutouts.append(rounded_rect(69.7, 35.8, 78.7, 37.1, 0.4))
-        from eda_core.geometry import HoleFeature, PanelGeometry
+        from eda_core.geometry import HoleFeature
 
         panel = PanelGeometry(
             name="panel",

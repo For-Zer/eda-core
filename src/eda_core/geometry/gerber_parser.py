@@ -23,11 +23,12 @@ spatial indexing without knowing Gerber conventions.
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 from shapely.affinity import translate
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
@@ -465,7 +466,7 @@ def trace_closed_outlines(
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for _code, _width, line in strokes:
         coords = list(line.coords)
-        for start, end in zip(coords, coords[1:]):
+        for start, end in itertools.pairwise(coords):
             first = (round(start[0] / tolerance) * tolerance, round(start[1] / tolerance) * tolerance)
             second = (round(end[0] / tolerance) * tolerance, round(end[1] / tolerance) * tolerance)
             if first != second:

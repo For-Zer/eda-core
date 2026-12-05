@@ -14,7 +14,8 @@
 | **几何引擎 — 连通** | `src/eda_core/geometry/connectivity.py` | `STRtree` 空间索引 + 并查集，同层铜皮相交合并，电镀孔打通顶底层，输出物理铜皮网络 | ✅ 已完成（555 实测 77 网络） |
 | **几何引擎 — 叠图** | `src/eda_core/geometry/overlay.py` | 主板 + 面板叠图 PNG 渲染、孔心最大偏差测量、配对/漏配开孔报告 | ✅ 已完成（孔心误差 0.000000 mm） |
 | **几何引擎 — DFM** | `src/eda_core/geometry/dfm.py` | 铣刀最小槽宽（法向射线实测）与内角圆角半径（圆弧拟合）校验 | ✅ 已完成 |
-| **多模型适配与评测** | `src/eda_core/eval/` | 统一多厂商大模型调用接口与可复现基准评测器 | 🚧 规划中 |
+| **多模型适配** | `src/eda_core/eval/llm_client.py` | OpenAI 兼容多厂商客户端（同步/异步）、JSON/YAML 多模型配置、环境变量取 Key、schema 校验 | ✅ 已完成 |
+| **基准评测** | `src/eda_core/eval/runner.py` | `BenchmarkRunner`：多模型 × 多样例 × 评分函数，输出可复现 JSON + Markdown 对比表，单模型失败不影响整轮 | ✅ 已完成 |
 
 ## 网表比对的关键语义
 
@@ -43,10 +44,25 @@ Gerber 一律换算为 **mm 制 `shapely` 几何**，下游无需了解 Gerber �
 * **测量公差 0.005 mm**：曲线边界以多边形离散到达，实测宽度总是略小于真实尺寸，
   判据不能因此误杀恰好达标的特征。
 
+## 多模型评测层的约定
+
+* **API Key 只从环境变量取**：配置里只写 `api_key_env`（变量名），绝不写 Key 本身。
+  `ModelConfig` 会校验该值必须是合法变量名，配置里出现 `api_key`/`key`/`token`
+  字面量直接报错 —— 防止把密钥误提交进仓库。
+* **一个客户端打通多家厂商**：DeepSeek / Qwen / OpenAI / Gemini 兼容网关 / OpenRouter /
+  vLLM / Ollama 都提供 OpenAI 兼容的 `/chat/completions`，用 `base_url` 区分即可。
+* **结构化输出**：`response_schema` 会自动追加 JSON 指令并按 JSON Schema 子集校验
+  （`type` / `required` / `properties` / `items` / `enum` / `additionalProperties`），
+  容忍模型输出里的 markdown 围栏与前后废话。
+* **失败隔离**：一家厂商超时/500/返回空内容，只把该样例记为失败并附错误类型，
+  整轮评测与其他模型照常跑完并出报告。
+* **报告可复现**：JSON 记录每个样例的分数、指标、耗时、Token 与模型配置指纹
+  （不含密钥）；Markdown 给出厂商/模型/版本/通过率/核心指标/耗时/Token 对比表。
+
 ## 快速验证
 
 ```bash
-# 单元测试（含真实 4.1.126 网表与 Gerber 夹具）
+# 单元测试（含真实 4.1.126 网表与 Gerber 夹具、离线评测夹具）
 python -m pytest -q
 
 # 真实工程实测：无头打开 呼吸灯板-555.eprj3，导出网表并做自比对
@@ -54,6 +70,10 @@ python scripts/verify_netlist_555.py
 
 # 真实生产包实测：解析 12 个 Gerber/钻孔文件、铜皮连通、叠图与面板 DFM
 python scripts/verify_geometry_555.py
+
+# 离线评测演示（脚本化适配器 + 真实连通性 F1 评分；不出网、不需要 Key）
+python scripts/verify_eval_demo.py
+python scripts/verify_eval_demo.py --print-config   # 真实多厂商配置模板
 
 # 重新采集真实网表夹具（只读打开，不改动用户工程）
 python scripts/capture_netlist_555.py

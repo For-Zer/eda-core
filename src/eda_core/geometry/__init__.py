@@ -11,7 +11,6 @@ from .dfm import (
     MEASUREMENT_TOLERANCE_MM,
     corner_fillets,
     interior_angle_degrees,
-    minimum_slot_width,
     sample_boundary,
     sharp_corners,
 )
@@ -61,6 +60,7 @@ __all__ = [
     "HoleFeature",
     "HoleMatch",
     "HoleMatchReport",
+    "MEASUREMENT_TOLERANCE_MM",
     "OverlayResult",
     "PanelGeometry",
     "board_geometry_from_layers",

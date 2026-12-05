@@ -23,19 +23,17 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 import matplotlib
 
 matplotlib.use("Agg")  # headless rendering: never require a display
 
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.patches import Circle, PathPatch, Polygon as MplPolygon  # noqa: E402
-from matplotlib.path import Path as MplPath  # noqa: E402
+from matplotlib.patches import Circle, Polygon as MplPolygon  # noqa: E402
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon  # noqa: E402
 from shapely.geometry.base import BaseGeometry  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
-from shapely.strtree import STRtree  # noqa: E402
 
 from .gerber_parser import DrillFile, DrillHit, GerberLayer  # noqa: E402
 from .dfm import (  # noqa: E402
@@ -697,45 +695,6 @@ def _coerce_panel(
     outline = max(geometries, key=lambda geom: geom.area) if geometries else None
     cutouts = [geom for geom in geometries if geom is not outline]
     return PanelGeometry(outline=outline, cutouts=cutouts)
-
-
-# ---------------------------------------------------------------------------
-# DFM
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class DfmIssue:
-    """One manufacturing-rule violation on a panel."""
-
-    code: str
-    message: str
-    severity: str = "error"  # "error" | "warning"
-    measured_mm: float | None = None
-    required_mm: float | None = None
-    location: tuple[float, float] | None = None
-    polygon_index: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "code": self.code,
-            "severity": self.severity,
-            "message": self.message,
-        }
-        if self.measured_mm is not None:
-            payload["measured_mm"] = round(self.measured_mm, 6)
-        if self.required_mm is not None:
-            payload["required_mm"] = round(self.required_mm, 6)
-        if self.location is not None:
-            payload["location"] = [round(value, 6) for value in self.location]
-        if self.polygon_index is not None:
-            payload["polygon_index"] = self.polygon_index
-        return payload
-
-    def __str__(self) -> str:  # pragma: no cover - display helper
-        where = f" at ({self.location[0]:.3f}, {self.location[1]:.3f})" if self.location else ""
-        return f"[{self.severity}] {self.code}: {self.message}{where}"
-
 
 
 # ---------------------------------------------------------------------------
