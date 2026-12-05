@@ -2,12 +2,12 @@
 
 Two jobs, both aimed at ``#2 fr4-panel-agent``'s acceptance criteria:
 
-* **Overlay verification** 鈥?render the main board and the generated panel on top of
+* **Overlay verification** — render the main board and the generated panel on top of
   each other as a high-resolution PNG and measure how far every panel opening's centre
   strays from the matching hole centre on the board.  Acceptance requires the maximum
   deviation to stay within 0.05 mm, so the matching is nearest-centre with a bounded
   search radius and unmatched holes are reported rather than silently dropped.
-* **Panel DFM** 鈥?check that a routing bit can actually make the panel: every cutout
+* **Panel DFM** — check that a routing bit can actually make the panel: every cutout
   needs a millable fillet at its inner corners (JLC requires >= 0.4 mm) and every slot
   must be wide enough to route (>= 0.8 mm by default).
 
@@ -29,6 +29,7 @@ import matplotlib
 
 matplotlib.use("Agg")  # headless rendering: never require a display
 
+from matplotlib import font_manager as _font_manager  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.patches import Circle, Polygon as MplPolygon  # noqa: E402
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon  # noqa: E402
@@ -57,9 +58,73 @@ __all__ = [
     "render_overlay_png",
     "check_panel_dfm",
     "minimum_slot_width",
+    "CJK_FONT_CANDIDATES",
+    "configure_cjk_fonts",
 ]
 
 DEFAULT_SEARCH_RADIUS_MM = 2.0
+
+#: Fonts tried in order for panel/board titles and labels.
+#:
+#: Titles are user-facing and often Chinese (project names, panel labels), while
+#: Matplotlib's default DejaVu Sans has no CJK glyphs — Chinese text renders as empty
+#: "tofu" boxes and every glyph emits a UserWarning.  These are the families present on
+#: the verified Windows host (Microsoft YaHei, SimHei), followed by the common Linux/macOS
+#: CJK families, and finally DejaVu Sans so the list always resolves to *something*.
+CJK_FONT_CANDIDATES: tuple[str, ...] = (
+    "Microsoft YaHei",
+    "SimHei",
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "WenQuanYi Zen Hei",
+    "PingFang SC",
+    "Heiti SC",
+    "Arial Unicode MS",
+    "DejaVu Sans",
+)
+
+_cjk_fonts_configured = False
+_cjk_font_families: list[str] = []
+
+
+def configure_cjk_fonts(
+    *, force: bool = False, candidates: Sequence[str] | None = None
+) -> list[str]:
+    """Install a CJK-capable font fallback chain for all Matplotlib figures.
+
+    Idempotent and side-effect-scoped: it only touches the font-family list and
+    ``axes.unicode_minus``, which affects this process's figures and nothing on disk.
+
+    ``axes.unicode_minus`` must be disabled alongside the font change: with a CJK font
+    as the primary family, the Unicode minus sign (U+2212) used for negative tick labels
+    is missing from the font and renders as a box.  Matplotlib's documented fix is to
+    fall back to ASCII hyphen-minus, which every font has.
+
+    Returns the configured family list (primary first).  Repeat calls return the chain
+    installed last, so a caller that already customised it sees the effective value.
+    """
+    global _cjk_fonts_configured, _cjk_font_families
+    # Re-apply when something else has since rewritten the font list: a cached "already
+    # configured" flag alone would then leave CJK titles rendering as tofu boxes.
+    drifted = list(plt.rcParams.get("font.sans-serif", [])) != list(_cjk_font_families)
+    if _cjk_fonts_configured and not force and not drifted:
+        return list(_cjk_font_families)
+
+    families = list(candidates or CJK_FONT_CANDIDATES)
+    try:
+        installed = {font.name for font in _font_manager.fontManager.ttflist}
+    except Exception:  # noqa: BLE001 - font discovery must never break rendering
+        installed = set()
+    # Keep the caller's order; only drop names that are certainly absent.  If none of
+    # the candidates is installed, keep the last one (a generic fallback) so the list
+    # is never empty — Matplotlib would otherwise fail to resolve a family.
+    available = [name for name in families if name in installed] or families[-1:]
+    plt.rcParams["font.family"] = "sans-serif"
+    plt.rcParams["font.sans-serif"] = available
+    plt.rcParams["axes.unicode_minus"] = False
+    _cjk_fonts_configured = True
+    _cjk_font_families = available
+    return list(available)
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +436,7 @@ def match_hole_centers(
     Greedy nearest-centre assignment restricted to ``search_radius_mm``.  A board hole
     with no panel opening inside the radius lands in ``unmatched_board`` (a missing
     cutout) and a panel opening with no board hole lands in ``unmatched_panel`` (a
-    spurious cutout) 鈥?both are real defects that a bare "max error" number would hide.
+    spurious cutout) — both are real defects that a bare "max error" number would hide.
     """
     remaining = [hole for hole in panel_holes]
     matches: list[HoleMatch] = []
@@ -451,7 +516,7 @@ def render_overlay_png(
     """Render the board/panel overlay to ``output_png`` and measure hole deviation.
 
     ``board_geoms`` / ``panel_geoms`` accept a :class:`BoardGeometry` /
-    :class:`PanelGeometry`, a mapping with those fields, or plain shapely geometry 鈥?    the last is rendered as a single outline for quick visual checks.
+    :class:`PanelGeometry`, a mapping with those fields, or plain shapely geometry — the last is rendered as a single outline for quick visual checks.
 
     The image draws the board outline and pads in blue, the panel outline and openings
     in orange, matched hole centres with a deviation tick, and a legend plus the
@@ -459,6 +524,10 @@ def render_overlay_png(
     """
     board = _coerce_board(board_geoms)
     panel = _coerce_panel(panel_geoms)
+
+    # Titles and labels are Chinese on real projects; install the CJK fallback chain so
+    # they render as text instead of tofu boxes (and stop the per-glyph warnings).
+    configure_cjk_fonts()
 
     matching = match_hole_centers(
         board.holes, panel.holes, search_radius_mm=search_radius_mm

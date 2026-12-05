@@ -640,6 +640,96 @@ class TestOverlayRendering:
         assert payload["hole_matching"]["match_count"] == 1
 
 
+class TestCjkFonts:
+    """Chinese titles must render as text, not tofu boxes with per-glyph warnings."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_font_state(self):
+        """Every test here mutates process-global rcParams; restore the default chain."""
+
+        from eda_core.geometry import configure_cjk_fonts
+
+        configure_cjk_fonts(force=True)
+        yield
+        configure_cjk_fonts(force=True)
+
+    def test_configure_installs_fallback_chain(self) -> None:
+        from eda_core.geometry import CJK_FONT_CANDIDATES, configure_cjk_fonts
+
+        families = configure_cjk_fonts(force=True)
+        assert families, "at least one font family must be configured"
+        assert "DejaVu Sans" in CJK_FONT_CANDIDATES  # the chain always has a fallback
+        import matplotlib.pyplot as plt
+
+        assert plt.rcParams["axes.unicode_minus"] is False
+        assert plt.rcParams["font.sans-serif"] == families
+        # Matplotlib stores a single generic family as a one-item list.
+        assert list(plt.rcParams["font.family"]) == ["sans-serif"]
+
+    def test_configure_is_idempotent(self) -> None:
+        from eda_core.geometry import configure_cjk_fonts
+
+        first = configure_cjk_fonts(force=True)
+        second = configure_cjk_fonts()
+        assert first == second
+
+    def test_unknown_candidates_are_dropped(self) -> None:
+        from eda_core.geometry import configure_cjk_fonts
+
+        families = configure_cjk_fonts(
+            force=True, candidates=["Definitely Not A Font 12345", "DejaVu Sans"]
+        )
+        assert "Definitely Not A Font 12345" not in families
+        assert "DejaVu Sans" in families
+
+    def test_chinese_title_renders_without_glyph_warnings(self, tmp_path: Path) -> None:
+        import warnings
+
+        from eda_core.geometry import HoleFeature
+
+        board = BoardGeometry(
+            outline=box(0, 0, 40, 24),
+            pads=[Point(10, 10).buffer(0.6)],
+            holes=[HoleFeature(10.0, 10.0, 3.0)],
+        )
+        panel = PanelGeometry(
+            outline=box(-1, -1, 41, 25),
+            cutouts=[Point(10.0, 10.0).buffer(1.6)],
+            holes=[HoleFeature(10.0, 10.0, 3.0)],
+        )
+        output = tmp_path / "cjk.png"
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = render_overlay_png(
+                board, panel, output, dpi=100, title="呼吸灯板-555 面板叠图核验"
+            )
+        glyph_warnings = [
+            str(warning.message)
+            for warning in caught
+            if "missing from font" in str(warning.message)
+        ]
+        assert glyph_warnings == []
+        assert output.exists() and output.stat().st_size > 5_000
+        assert result.max_center_error_mm == pytest.approx(0.0)
+
+    def test_negative_tick_labels_use_ascii_minus(self, tmp_path: Path) -> None:
+        """With a CJK primary font, U+2212 is absent; unicode_minus must be off."""
+        import warnings
+
+        board = BoardGeometry(outline=box(-20, -10, 20, 10), pads=[Point(-5, -5).buffer(0.5)])
+        panel = PanelGeometry(outline=box(-21, -11, 21, 11))
+        output = tmp_path / "negative.png"
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            render_overlay_png(board, panel, output, dpi=80)
+        assert [
+            str(warning.message)
+            for warning in caught
+            if "missing from font" in str(warning.message)
+        ] == []
+        assert output.exists()
+
+
 # ---------------------------------------------------------------------------
 # DFM
 # ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ from .gerber_parser import (
     parse_gerber_file,
 )
 from .overlay import (
+    CJK_FONT_CANDIDATES,
     BoardGeometry,
     DfmIssue,
     HoleFeature,
@@ -38,6 +39,7 @@ from .overlay import (
     PanelGeometry,
     board_geometry_from_layers,
     check_panel_dfm,
+    configure_cjk_fonts,
     holes_from_drills,
     match_hole_centers,
     minimum_slot_width,
@@ -49,6 +51,7 @@ __all__ = [
     "Aperture",
     "ApertureMacro",
     "BoardGeometry",
+    "CJK_FONT_CANDIDATES",
     "CoordinateFormat",
     "CopperFeature",
     "CopperNet",
@@ -66,6 +69,7 @@ __all__ = [
     "board_geometry_from_layers",
     "check_panel_dfm",
     "cluster_features_by_intersection",
+    "configure_cjk_fonts",
     "corner_fillets",
     "extract_copper_nets",
     "features_from_layer",
