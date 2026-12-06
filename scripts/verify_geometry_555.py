@@ -279,8 +279,20 @@ def main() -> int:
 
     # ------------------------------------------------------------------
     print("\n6) Panel DFM")
+    # This synthetic panel reproduces every board hole with a uniform 0.1 mm growth and adds a
+    # slot beside them, so it now (correctly) reports advisory warnings where that growth leaves
+    # narrow ribs.  DFM acceptance is "no error", not "no issue": warnings are information for
+    # the designer, errors are a rejected part.
     good_issues = check_panel_dfm([panel_outline], panel_cutouts)
-    checks.check("generated panel passes DFM", good_issues == [], f"{len(good_issues)} issues")
+    good_errors = [issue for issue in good_issues if issue.severity == "error"]
+    good_warnings = [issue for issue in good_issues if issue.severity == "warning"]
+    checks.check(
+        "generated panel passes DFM (no errors)",
+        good_errors == [],
+        f"{len(good_errors)} error(s), {len(good_warnings)} warning(s)",
+    )
+    for warning in good_warnings:
+        print(f"  [note] warning / {warning.code}: {warning.message}")
 
     bad_slot = box(10, 10, 10.5, 30)
     bad_issues = check_panel_dfm([panel_outline], [bad_slot])
@@ -299,6 +311,33 @@ def main() -> int:
     half_mm_fillet = rounded_rect(10, 10, 40, 20, 0.2)
     fillet_issues = [i for i in check_panel_dfm([panel_outline], [half_mm_fillet]) if i.code == "sharp_inner_corner"]
     checks.check("0.2 mm fillet is rejected against a 0.4 mm rule", bool(fillet_issues), f"{len(fillet_issues)} issues")
+
+    # FR4 bridge rules, on synthetic geometry with a known rib width.
+    rib_panel = [box(0, 0, 100, 64)]
+    rib_046 = check_panel_dfm(rib_panel, [rounded_rect(10, 20, 30, 40, 0.5), rounded_rect(30.46, 20, 50, 40, 0.5)])
+    checks.check(
+        "0.46 mm rib is rejected as a thin FR4 bridge",
+        any(issue.code == "thin_cutout_bridge" and issue.severity == "error" for issue in rib_046),
+        f"{[issue.code for issue in rib_046 if 'bridge' in issue.code]}",
+    )
+    rib_100 = check_panel_dfm(rib_panel, [rounded_rect(10, 20, 30, 40, 0.5), rounded_rect(31.0, 20, 50, 40, 0.5)])
+    checks.check(
+        "1.0 mm rib is reported as a narrow-bridge warning",
+        any(issue.code == "narrow_cutout_bridge" and issue.severity == "warning" for issue in rib_100),
+        f"{[issue.code for issue in rib_100 if 'bridge' in issue.code]}",
+    )
+    rib_200 = check_panel_dfm(rib_panel, [rounded_rect(10, 20, 30, 40, 0.5), rounded_rect(32.0, 20, 50, 40, 0.5)])
+    checks.check(
+        "2.0 mm rib passes",
+        not [issue for issue in rib_200 if "bridge" in issue.code],
+        f"{[issue.code for issue in rib_200 if 'bridge' in issue.code]}",
+    )
+    edge_thin = check_panel_dfm([box(0, 0, 100, 64)], [rounded_rect(0.4, 20, 20, 40, 0.5)])
+    checks.check(
+        "0.4 mm material to the panel edge is rejected",
+        any(issue.code == "thin_edge_bridge" and issue.severity == "error" for issue in edge_thin),
+        f"{[issue.code for issue in edge_thin if 'edge' in issue.code]}",
+    )
 
     # ------------------------------------------------------------------
     report = {

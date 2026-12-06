@@ -1,6 +1,7 @@
-"""Router-oriented DFM measurements: minimum slot width and inner-corner fillets.
+"""Router-oriented DFM measurements: slot width, corner fillets and FR4 bridges.
 
-Both answers come from the cutout's real boundary, which is what a routing bit sees.
+All answers come from the real geometry, which is what a routing bit and the panel's
+remaining material actually see.
 
 **Slot width.**  Sample the boundary, cast the inward normal from each sample, and keep
 the shortest chord that leaves the cutout again.  That chord is the wall-to-wall
@@ -13,6 +14,12 @@ polygon, so the result does not depend on the ring's winding order.
 chords of a discretized arc.  At such a vertex the fillet radius is zero.  Where the
 boundary is a discretized arc, the local radius is recovered by a three-point
 circumcircle fit, which is how a designed fillet is distinguished from a sharp corner.
+
+**FR4 bridge.**  Two routed openings that pass close to each other leave a thin rib of
+FR4 between them.  That rib is unsupported material on a part that gets screwed down and
+handled, so it snaps.  :func:`bridge_gap` measures the rib (``None`` when the openings
+overlap into one void) and :func:`edge_gap` measures the material left between a cutout
+and the panel's routed edge.
 """
 
 from __future__ import annotations
@@ -29,6 +36,11 @@ __all__ = [
     "sample_boundary",
     "corner_fillets",
     "sharp_corners",
+    "bridge_gap",
+    "edge_gap",
+    "MIN_CUTOUT_BRIDGE_MM",
+    "BRIDGE_WARNING_MM",
+    "MIN_EDGE_BRIDGE_MM",
 ]
 
 ANGLE_EPS_DEG = 1e-6
@@ -44,6 +56,22 @@ DEFAULT_SAMPLE_STEP_MM = 0.05
 #: quadrant measures ~0.7998 mm).  A rule must not reject a feature that is exactly at
 #: the limit because of that discretization, so comparisons allow this much slack.
 MEASUREMENT_TOLERANCE_MM = 0.005
+
+#: Narrowest FR4 rib that JLC will reliably leave standing between two routed openings.
+#: Below a 0.8 mm bit diameter the rib is narrower than the tool that cut either side of
+#: it, so the fab cannot guarantee it survives routing, let alone assembly.
+MIN_CUTOUT_BRIDGE_MM = 0.8
+
+#: Rib width below which a warning is raised: a 0.8 mm rib is routable but fragile, and
+#: JLC's own guidance asks for about 1.2 mm wherever the design has the room.
+BRIDGE_WARNING_MM = 1.2
+
+#: Material that must remain between a routed opening and the panel's outer edge.
+MIN_EDGE_BRIDGE_MM = 0.8
+
+#: Overlap area above which two cutouts are treated as one void rather than a zero-width
+#: bridge.  The epsilon absorbs polygon rounding from ``buffer(0)``.
+_OVERLAP_AREA_MM2 = 1e-9
 
 
 def _polygon_of(geometry: BaseGeometry) -> Polygon | None:
@@ -364,3 +392,66 @@ def sharp_corners(
     """
     limit = min_corner_radius_mm - MEASUREMENT_TOLERANCE_MM
     return [entry for entry in corner_fillets(polygon) if entry[2] < limit]
+
+
+# ---------------------------------------------------------------------------
+# FR4 bridges
+# ---------------------------------------------------------------------------
+
+
+def _usable_polygon(geometry: BaseGeometry) -> Polygon | None:
+    """``geometry`` as a single positive-area polygon, or ``None`` when it has no area."""
+    polygon = _polygon_of(geometry)
+    if polygon is None or polygon.area <= 0:
+        return None
+    return polygon
+
+
+def bridge_gap(first: BaseGeometry, second: BaseGeometry) -> float | None:
+    """Width of the FR4 rib between two routed openings, in mm.
+
+    Returns the shortest distance between the two boundaries.  ``None`` means **there is no
+    rib**: the openings overlap, or they touch within :data:`MEASUREMENT_TOLERANCE_MM`, so
+    they route as one continuous void.  That is a design decision (one slot) rather than a
+    fragile sliver of material, and the caller reports it as such — otherwise an
+    intentionally merged opening would be flagged as a defect.
+
+    A positive result slightly *under*-estimates the rib for curved boundaries, because
+    the polygons are inscribed; callers compare against the rule with
+    :data:`MEASUREMENT_TOLERANCE_MM` of slack for exactly that reason.
+    """
+    left = _usable_polygon(first)
+    right = _usable_polygon(second)
+    if left is None or right is None:
+        return None
+    if left.intersects(right):
+        overlap = left.intersection(right)
+        if overlap.is_empty or overlap.area <= _OVERLAP_AREA_MM2:
+            # Contact along the boundary only: the two openings share a cut edge, so the
+            # rib between them is exactly zero and there is nothing to protect.
+            return None
+    gap = float(left.distance(right))
+    if gap <= MEASUREMENT_TOLERANCE_MM:
+        return None
+    return gap
+
+
+def edge_gap(outline: BaseGeometry, cutout: BaseGeometry) -> float | None:
+    """Material left between a routed opening and the panel's outer edge, in mm.
+
+    The panel outline *contains* its openings, so containment — not intersection — is what
+    separates "opening inside the panel" from "opening has broken through the rim".  The
+    gap is the distance from the opening to the outline's outer ring; an opening that
+    shares a boundary with the rim has a gap of zero, and one that crosses the rim returns
+    ``None`` because there is no edge material left at all.
+    """
+    panel = _usable_polygon(outline)
+    opening = _usable_polygon(cutout)
+    if panel is None or opening is None:
+        return None
+    outside = opening.difference(panel)
+    if not outside.is_empty and outside.area > _OVERLAP_AREA_MM2:
+        # The opening crosses the rim: the panel edge is cut through.
+        return None
+    ring = LineString(panel.exterior.coords)
+    return float(ring.distance(opening))

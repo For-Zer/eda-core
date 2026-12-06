@@ -13,7 +13,7 @@
 | **几何引擎 — 解析** | `src/eda_core/geometry/gerber_parser.py` | RS-274X Gerber（`FS`/`MO`/`AD`/`AM` 宏、`D01-D03`、`G01-G03` 圆弧、`G36/G37` 填充区）与 Excellon 钻孔（`G85` 槽）解析为 mm 制 `shapely` 几何 | ✅ 已完成（555 全 12 文件实测） |
 | **几何引擎 — 连通** | `src/eda_core/geometry/connectivity.py` | `STRtree` 空间索引 + 并查集，同层铜皮相交合并，电镀孔打通顶底层，输出物理铜皮网络 | ✅ 已完成（555 实测 77 网络） |
 | **几何引擎 — 叠图** | `src/eda_core/geometry/overlay.py` | 主板 + 面板叠图 PNG 渲染、孔心最大偏差测量、配对/漏配开孔报告 | ✅ 已完成（孔心误差 0.000000 mm） |
-| **几何引擎 — DFM** | `src/eda_core/geometry/dfm.py` | 铣刀最小槽宽（法向射线实测）与内角圆角半径（圆弧拟合）校验 | ✅ 已完成 |
+| **几何引擎 — DFM** | `src/eda_core/geometry/dfm.py` | 铣刀最小槽宽（法向射线实测）、内角圆角半径（圆弧拟合）、相邻开孔 FR4 隔筋与开孔到板边间距校验 | ✅ 已完成 |
 | **多模型适配** | `src/eda_core/eval/llm_client.py` | OpenAI 兼容多厂商客户端（同步/异步）、JSON/YAML 多模型配置、环境变量取 Key、schema 校验 | ✅ 已完成 |
 | **基准评测** | `src/eda_core/eval/runner.py` | `BenchmarkRunner`：多模型 × 多样例 × 评分函数，输出可复现 JSON + Markdown 对比表，单模型失败不影响整轮 | ✅ 已完成 |
 
@@ -43,6 +43,16 @@ Gerber 一律换算为 **mm 制 `shapely` 几何**，下游无需了解 Gerber �
   两条真实长边直接相交则是尖角，半径记 0 —— 圆铣刀无法加工。
 * **测量公差 0.005 mm**：曲线边界以多边形离散到达，实测宽度总是略小于真实尺寸，
   判据不能因此误杀恰好达标的特征。
+* **隔筋与板边留料也要查**：两个开孔之间留下的 FR4 筋，比铣刀直径还窄时一定会断 ——
+  面板要上铜柱、要被手拿，断筋等于报废。`bridge_gap()` 量两孔边界最短距离：
+  `< 0.8 mm` 报 `error / thin_cutout_bridge`，`[0.8, 1.2) mm` 报
+  `warning / narrow_cutout_bridge`（能铣但脆），`≥ 1.2 mm` 通过。两孔**相切或重叠**
+  时没有筋可言，报 `warning / merged_cutouts` 而不是“薄筋” —— 那是设计上合并成一个槽，
+  把两者混为一谈会让人去找根本不存在的材料。`edge_gap()` 量开孔到外框的留料：
+  面板外框是**包含**开孔的，所以判据是包含关系而非相交；`< 0.8 mm` 报
+  `error / thin_edge_bridge`，开孔破出外框报 `error / cutout_breaches_edge`。
+* **DFM 验收看 error 不看 warning**：warning 是给设计者的信息，error 才是被板厂退单的
+  特征，因此调用方的验收谓词是 `dfm_ok = 没有 severity == "error" 的条目`。
 * **中文字体回退**：标题与标注常含中文（工程名、面板名），而 Matplotlib 默认的
   DejaVu Sans 没有 CJK 字形，中文会渲染成方框并逐字告警。`configure_cjk_fonts()`
   安装 `Microsoft YaHei → SimHei → 常见 CJK → DejaVu Sans` 的回退链（只保留本机真实

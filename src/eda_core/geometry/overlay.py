@@ -38,7 +38,12 @@ from shapely.ops import unary_union  # noqa: E402
 
 from .gerber_parser import DrillFile, DrillHit, GerberLayer  # noqa: E402
 from .dfm import (  # noqa: E402
+    BRIDGE_WARNING_MM,
     MEASUREMENT_TOLERANCE_MM,
+    MIN_CUTOUT_BRIDGE_MM,
+    MIN_EDGE_BRIDGE_MM,
+    bridge_gap,
+    edge_gap,
     minimum_slot_width,
     sharp_corners,
 )
@@ -58,6 +63,11 @@ __all__ = [
     "render_overlay_png",
     "check_panel_dfm",
     "minimum_slot_width",
+    "bridge_gap",
+    "edge_gap",
+    "MIN_CUTOUT_BRIDGE_MM",
+    "BRIDGE_WARNING_MM",
+    "MIN_EDGE_BRIDGE_MM",
     "CJK_FONT_CANDIDATES",
     "configure_cjk_fonts",
 ]
@@ -809,19 +819,33 @@ def check_panel_dfm(
     cutout_polys: BaseGeometry | Sequence[BaseGeometry],
     min_slot_width_mm: float = 0.8,
     min_corner_radius_mm: float = 0.4,
+    min_cutout_bridge_mm: float = MIN_CUTOUT_BRIDGE_MM,
+    min_edge_bridge_mm: float = MIN_EDGE_BRIDGE_MM,
+    bridge_warning_mm: float = BRIDGE_WARNING_MM,
 ) -> list[DfmIssue]:
     """Check a panel against JLC's routing constraints.
 
     ``outline_polys`` is the panel's outer boundary and ``cutout_polys`` the openings to
-    route.  Two rules are enforced, both measured on the actual cutout boundary:
+    route.  Four rules are enforced, all measured on the real geometry a fab would route:
 
     * every cutout must present a passage of at least ``min_slot_width_mm`` (measured
       as the shortest wall-to-wall chord normal to the wall, i.e. what a round bit has
       to fit through);
     * every convex corner of a cutout must carry a fillet of at least
-      ``min_corner_radius_mm`` — a sharp corner cannot be routed with a round bit.
+      ``min_corner_radius_mm`` — a sharp corner cannot be routed with a round bit;
+    * the FR4 rib between two routed openings must be at least ``min_cutout_bridge_mm``
+      (``error``, ``thin_cutout_bridge``), and is reported as a ``warning``
+      (``narrow_cutout_bridge``) while it is below ``bridge_warning_mm`` — a rib that
+      narrow will not survive routing or handling even when it is technically present;
+    * the material between a cutout and the panel edge must be at least
+      ``min_edge_bridge_mm`` (``error``, ``thin_edge_bridge``), otherwise the rim of the
+      panel is cut through.
 
-    See :mod:`eda_core.geometry.dfm` for the geometry behind both measurements.
+    Openings that touch or overlap leave no rib at all and are reported separately
+    (``merged_cutouts``): that is a design choice — one larger opening — not a thin bridge,
+    so conflating the two would send a user hunting for material that never existed.
+
+    See :mod:`eda_core.geometry.dfm` for the geometry behind every measurement.
     """
     issues: list[DfmIssue] = []
     outlines = _as_geometry_list(outline_polys)
@@ -845,6 +869,7 @@ def check_panel_dfm(
                 )
             )
 
+    usable_cutouts: list[tuple[int, Polygon]] = []
     for index, cutout in enumerate(cutouts):
         usable = cutout.buffer(0)
         if usable.is_empty or usable.area <= 0:
@@ -890,6 +915,127 @@ def check_panel_dfm(
                         polygon_index=index,
                     )
                 )
+        usable_cutouts.append((index, usable))
+
+    issues.extend(
+        _bridge_issues(
+            usable_cutouts,
+            min_cutout_bridge_mm=min_cutout_bridge_mm,
+            bridge_warning_mm=bridge_warning_mm,
+        )
+    )
+    for outline in outlines:
+        issues.extend(
+            _edge_bridge_issues(outline, usable_cutouts, min_edge_bridge_mm=min_edge_bridge_mm)
+        )
+    return issues
+
+
+def _bridge_issues(
+    usable_cutouts: Sequence[tuple[int, Polygon]],
+    *,
+    min_cutout_bridge_mm: float,
+    bridge_warning_mm: float,
+) -> list[DfmIssue]:
+    """Ribs between neighbouring openings: error below the minimum, warning below 1.2 mm."""
+    issues: list[DfmIssue] = []
+    for position, (first_index, first) in enumerate(usable_cutouts):
+        for second_index, second in usable_cutouts[position + 1 :]:
+            gap = bridge_gap(first, second)
+            first_centroid = first.centroid
+            second_centroid = second.centroid
+            location = (
+                (first_centroid.x + second_centroid.x) / 2.0,
+                (first_centroid.y + second_centroid.y) / 2.0,
+            )
+            pair = f"cutouts #{first_index} and #{second_index}"
+            if gap is None:
+                issues.append(
+                    DfmIssue(
+                        code="merged_cutouts",
+                        message=(
+                            f"{pair} touch or overlap, so there is no FR4 rib between them; "
+                            f"they route as one continuous opening"
+                        ),
+                        severity="warning",
+                        location=location,
+                        polygon_index=first_index,
+                    )
+                )
+                continue
+            if gap < min_cutout_bridge_mm - MEASUREMENT_TOLERANCE_MM:
+                issues.append(
+                    DfmIssue(
+                        code="thin_cutout_bridge",
+                        message=(
+                            f"{pair} leave only {gap:.3f} mm of FR4 between them, "
+                            f"below the {min_cutout_bridge_mm:.3f} mm minimum bridge"
+                        ),
+                        severity="error",
+                        measured_mm=gap,
+                        required_mm=min_cutout_bridge_mm,
+                        location=location,
+                        polygon_index=first_index,
+                    )
+                )
+            elif gap < bridge_warning_mm - MEASUREMENT_TOLERANCE_MM:
+                issues.append(
+                    DfmIssue(
+                        code="narrow_cutout_bridge",
+                        message=(
+                            f"{pair} leave only {gap:.3f} mm of FR4 between them; "
+                            f"routable but below the recommended {bridge_warning_mm:.1f} mm"
+                        ),
+                        severity="warning",
+                        measured_mm=gap,
+                        required_mm=bridge_warning_mm,
+                        location=location,
+                        polygon_index=first_index,
+                    )
+                )
+    return issues
+
+
+def _edge_bridge_issues(
+    outline: BaseGeometry,
+    usable_cutouts: Sequence[tuple[int, Polygon]],
+    *,
+    min_edge_bridge_mm: float,
+) -> list[DfmIssue]:
+    """Material between an opening and the panel rim: too little means the edge is cut through."""
+    issues: list[DfmIssue] = []
+    for index, cutout in usable_cutouts:
+        gap = edge_gap(outline, cutout)
+        centroid = cutout.centroid
+        if gap is None:
+            issues.append(
+                DfmIssue(
+                    code="cutout_breaches_edge",
+                    message=(
+                        f"cutout #{index} touches or crosses the panel edge, so the rim is "
+                        f"cut through"
+                    ),
+                    severity="error",
+                    required_mm=min_edge_bridge_mm,
+                    location=(centroid.x, centroid.y),
+                    polygon_index=index,
+                )
+            )
+        elif gap < min_edge_bridge_mm - MEASUREMENT_TOLERANCE_MM:
+            issues.append(
+                DfmIssue(
+                    code="thin_edge_bridge",
+                    message=(
+                        f"cutout #{index} leaves only {gap:.3f} mm of FR4 to the panel edge, "
+                        f"below the {min_edge_bridge_mm:.3f} mm minimum"
+                    ),
+                    severity="error",
+                    measured_mm=gap,
+                    required_mm=min_edge_bridge_mm,
+                    location=(centroid.x, centroid.y),
+                    polygon_index=index,
+                )
+            )
     return issues
 
 

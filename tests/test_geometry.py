@@ -19,9 +19,11 @@ from shapely.ops import unary_union
 from eda_core.geometry import (
     BoardGeometry,
     PanelGeometry,
+    bridge_gap,
     check_panel_dfm,
     cluster_features_by_intersection,
     corner_fillets,
+    edge_gap,
     extract_copper_nets,
     holes_from_drills,
     load_layer,
@@ -833,7 +835,152 @@ class TestPanelDfm:
             "invalid_cutout",
             "min_slot_width",
             "sharp_inner_corner",
+            "thin_cutout_bridge",
+            "narrow_cutout_bridge",
+            "merged_cutouts",
+            "thin_edge_bridge",
+            "cutout_breaches_edge",
         }
+
+
+class TestBridgeClearance:
+    """FR4 ribs between openings, and material between an opening and the panel rim.
+
+    A routed panel is not just "can the bit reach the cutout": the material *left between*
+    two cutouts is a thin rib that gets screwed down and handled, so it snaps when it is
+    narrower than the bit that cut either side of it.  These tests pin the boundaries of
+    the two rules, including the real 0.46 mm rib measured on the quickstart panel.
+    """
+
+    @staticmethod
+    def _panel(*cutouts, size: float = 100.0) -> tuple[Polygon, list[Polygon]]:
+        return box(0, 0, size, 64), list(cutouts)
+
+    @staticmethod
+    def _rib(width_mm: float, *, y: float = 30.0) -> list[Polygon]:
+        """Two rounded slots separated by exactly ``width_mm`` of FR4."""
+        left = rounded_rect(10, 20, 30, 40, 0.5)
+        second_left_edge = 30 + width_mm
+        right = rounded_rect(second_left_edge, 20, second_left_edge + 20, 40, 0.5)
+        del y
+        return [left, right]
+
+    def test_bridge_gap_measures_the_rib_between_two_slots(self) -> None:
+        left, right = self._rib(2.0)
+        assert bridge_gap(left, right) == pytest.approx(2.0, abs=1e-6)
+
+    def test_bridge_gap_of_overlapping_openings_is_none(self) -> None:
+        """Two openings that merge into one void have no rib at all."""
+        left = rounded_rect(10, 20, 30, 40, 0.5)
+        right = rounded_rect(25, 20, 45, 40, 0.5)
+        assert bridge_gap(left, right) is None
+
+    def test_bridge_gap_of_touching_openings_is_none(self) -> None:
+        """Openings that share a cut edge leave no rib: the panel has one continuous slot."""
+        left = rounded_rect(10, 20, 30, 40, 0.5)
+        right = rounded_rect(30, 20, 50, 40, 0.5)
+        assert bridge_gap(left, right) is None
+
+    def test_edge_gap_measures_material_to_the_rim(self) -> None:
+        cutout = rounded_rect(10, 20, 30, 40, 0.5)
+        assert edge_gap(box(0, 0, 100, 64), cutout) == pytest.approx(10.0, abs=1e-6)
+
+    def test_edge_gap_of_a_cutout_that_breaks_the_rim_is_none(self) -> None:
+        breaking = rounded_rect(-5, 20, 10, 40, 0.5)
+        assert edge_gap(box(0, 0, 100, 64), breaking) is None
+
+    def test_a_0_46_mm_rib_is_an_error(self) -> None:
+        """The real quickstart defect: LED1 and P2 leave a 0.46 mm rib."""
+        outline, cutouts = self._panel(*self._rib(0.46))
+        issues = check_panel_dfm(outline, cutouts)
+        thin = [issue for issue in issues if issue.code == "thin_cutout_bridge"]
+        assert len(thin) == 1, issues
+        assert thin[0].severity == "error"
+        assert thin[0].measured_mm == pytest.approx(0.46, abs=1e-6)
+        assert thin[0].required_mm == pytest.approx(0.8)
+        assert thin[0].location is not None
+        # A rib below 0.8 mm is already an error, not a warning as well.
+        assert not [issue for issue in issues if issue.code == "narrow_cutout_bridge"]
+
+    def test_a_1_0_mm_rib_is_a_warning(self) -> None:
+        outline, cutouts = self._panel(*self._rib(1.0))
+        issues = check_panel_dfm(outline, cutouts)
+        narrow = [issue for issue in issues if issue.code == "narrow_cutout_bridge"]
+        assert len(narrow) == 1, issues
+        assert narrow[0].severity == "warning"
+        assert narrow[0].measured_mm == pytest.approx(1.0, abs=1e-6)
+        assert narrow[0].required_mm == pytest.approx(1.2)
+        assert not [issue for issue in issues if issue.code == "thin_cutout_bridge"]
+
+    def test_a_2_0_mm_rib_passes(self) -> None:
+        outline, cutouts = self._panel(*self._rib(2.0))
+        issues = check_panel_dfm(outline, cutouts)
+        assert [issue for issue in issues if "bridge" in issue.code] == []
+
+    def test_a_rib_exactly_at_the_minimum_passes(self) -> None:
+        """Exactly 0.8 mm must pass: discretization may measure slightly under."""
+        outline, cutouts = self._panel(*self._rib(0.8))
+        issues = check_panel_dfm(outline, cutouts)
+        assert [issue for issue in issues if issue.code == "thin_cutout_bridge"] == []
+
+    def test_the_bridge_thresholds_are_configurable(self) -> None:
+        outline, cutouts = self._panel(*self._rib(1.0))
+        relaxed = check_panel_dfm(outline, cutouts, min_cutout_bridge_mm=0.5)
+        assert [issue for issue in relaxed if issue.code == "thin_cutout_bridge"] == []
+        strict = check_panel_dfm(outline, cutouts, min_cutout_bridge_mm=1.5)
+        assert [issue for issue in strict if issue.code == "thin_cutout_bridge"]
+
+    def test_cutout_against_the_panel_rim_is_an_error(self) -> None:
+        """A slot that reaches the outline has no edge material left at all."""
+        outline = box(0, 0, 100, 64)
+        cutouts = [rounded_rect(-2, 20, 20, 40, 0.5)]
+        issues = check_panel_dfm(outline, cutouts)
+        breaches = [issue for issue in issues if issue.code == "cutout_breaches_edge"]
+        assert len(breaches) == 1, issues
+        assert breaches[0].severity == "error"
+
+    def test_a_thin_edge_bridge_is_an_error(self) -> None:
+        """A 0.4 mm sliver between the slot and the rim cannot survive routing."""
+        outline = box(0, 0, 100, 64)
+        cutouts = [rounded_rect(0.4, 20, 20, 40, 0.5)]
+        issues = check_panel_dfm(outline, cutouts)
+        thin = [issue for issue in issues if issue.code == "thin_edge_bridge"]
+        assert len(thin) == 1, issues
+        assert thin[0].severity == "error"
+        assert thin[0].measured_mm == pytest.approx(0.4, abs=1e-6)
+        assert thin[0].required_mm == pytest.approx(0.8)
+
+    def test_a_comfortable_edge_bridge_passes(self) -> None:
+        outline = box(0, 0, 100, 64)
+        cutouts = [rounded_rect(5, 20, 25, 40, 0.5)]
+        issues = check_panel_dfm(outline, cutouts)
+        assert [issue for issue in issues if "edge" in issue.code] == []
+
+    def test_touching_openings_are_reported_as_merged_not_as_a_thin_bridge(self) -> None:
+        """Conflating "merged" with "thin rib" would send a user hunting for material."""
+        outline, cutouts = self._panel(
+            rounded_rect(10, 20, 30, 40, 0.5), rounded_rect(30, 20, 50, 40, 0.5)
+        )
+        issues = check_panel_dfm(outline, cutouts)
+        rib_codes = [
+            issue.code
+            for issue in issues
+            if issue.code in {"thin_cutout_bridge", "narrow_cutout_bridge", "merged_cutouts"}
+        ]
+        assert rib_codes == ["merged_cutouts"], issues
+        merged = next(issue for issue in issues if issue.code == "merged_cutouts")
+        assert merged.severity == "warning"
+
+    def test_bridge_issues_serialize_with_both_hole_indices(self) -> None:
+        import json as jsonlib
+
+        outline, cutouts = self._panel(*self._rib(0.46))
+        issues = [issue for issue in check_panel_dfm(outline, cutouts) if "bridge" in issue.code]
+        payload = jsonlib.loads(jsonlib.dumps([issue.to_dict() for issue in issues]))
+        assert payload[0]["code"] == "thin_cutout_bridge"
+        assert payload[0]["measured_mm"] == pytest.approx(0.46, abs=1e-6)
+        assert payload[0]["required_mm"] == pytest.approx(0.8)
+        assert len(payload[0]["location"]) == 2
 
 
 # ---------------------------------------------------------------------------
